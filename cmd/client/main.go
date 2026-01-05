@@ -30,14 +30,14 @@ type Cell struct {
 func DefaultCell() Cell {
 	return Cell{
 		chr: ' ',
-		bg:  tcell.ColorWhite,
-		fg:  tcell.ColorBlack,
+		bg:  tcell.ColorBlack,
+		fg:  tcell.ColorWhite,
 	}
 }
 
 func StatusBar(buf *Buffer, label string, x, y, w uint) {
 	n := uint(math.Min(float64(len(label)), float64(w)))
-	buf.PutCells(x, y, []rune(label)[:n], tcell.ColorWhite, tcell.ColorBlack)
+	buf.PutCells(x, y, []rune(label)[:n], tcell.ColorBlack, tcell.ColorWhite)
 
 	for x := uint(len(label)); x < w; x++ {
 		buf.PutCell(x, y, ' ', tcell.ColorWhite, tcell.ColorBlack)
@@ -131,7 +131,7 @@ func cellsEquals(a, b *Cell) bool {
 func (b *Buffer) Diff(other Buffer) []Patch {
 	patches := []Patch{}
 
-	if b.width != other.width && b.height != other.height {
+	if b.width != other.width || b.height != other.height {
 		panic("Buffers have different sizes")
 	}
 	n := max(len(b.cells), len(other.cells))
@@ -186,7 +186,7 @@ func (c *ChatLog) Push(message []rune, color tcell.Color) {
 	})
 }
 
-func (c *ChatLog) Render(buffer Buffer, boundary Rect) {
+func (c *ChatLog) Render(buffer *Buffer, boundary Rect) {
 	n := len(c.Items)
 	var m int
 	if int(boundary.h) < n {
@@ -247,16 +247,16 @@ func (p *Prompt) SyncTerminalCursor(screen tcell.Screen, x, y, w uint) {
 	screen.ShowCursor(int(x+offset), int(y))
 }
 
-func (p *Prompt) Render(buffer Buffer, x, y, w uint) {
+func (p *Prompt) Render(buffer *Buffer, x, y, w uint) {
 	if w <= 2 {
 		return
 	}
 
 	wAdjusted := w - 2
 	x += 1
-	p.SyncScrollWithCursor(w)
+	p.SyncScrollWithCursor(wAdjusted)
 	begin := p.scroll
-	end := min(int(math.Min(float64(p.scroll+w), float64(len(p.buffer)))), len(p.buffer))
+	end := min(int(math.Min(float64(p.scroll+wAdjusted), float64(len(p.buffer)))), len(p.buffer))
 
 	window := p.buffer[begin:end]
 	buffer.PutCells(x, y, window, tcell.ColorWhite, tcell.ColorBlack)
@@ -490,7 +490,7 @@ func ApplyPatchers(screen tcell.Screen, patches []Patch) {
 		y := patch.y
 		cell := patch.cell
 
-		if !(yPrev == y && xPrev+1 == x) {
+		if yPrev != y || xPrev+1 != x {
 		}
 
 		xPrev = x
@@ -543,6 +543,9 @@ func main() {
 	ticker := time.NewTicker(time.Millisecond * 16)
 	defer ticker.Stop()
 
+	HelpCommand(client, "")
+	bufPrev.Flush(screen)
+
 	for !client.Quit {
 		select {
 		case <-ticker.C:
@@ -556,6 +559,8 @@ func main() {
 					client.Quit = true
 				case tcell.KeyBackspace:
 					prompt.Backspace()
+				case tcell.KeyCtrlK:
+					prompt.DeleteUntilEnd()
 				case tcell.KeyEnter:
 					name, arg, ok := ParseCommand(prompt.buffer)
 					if ok {
@@ -563,7 +568,7 @@ func main() {
 						if cmd != nil {
 							cmd.Run(client, string(arg))
 						} else {
-							client.Chat.Push([]rune(fmt.Sprintf("Uknown command `:%s`", name)), tcell.ColorRed)
+							client.Chat.Push([]rune(fmt.Sprintf("Uknown command `:%s`", string(name))), tcell.ColorRed)
 						}
 					} else if client.Stream != nil {
 						_, _ = client.Stream.Write([]byte(string(prompt.buffer)))
@@ -577,6 +582,7 @@ func main() {
 					if tev.Key() == tcell.KeyRune {
 						if pasting {
 							pasteBuf = append(pasteBuf, tev.Rune())
+							prompt.InsertStr(string(pasteBuf))
 						} else {
 							prompt.Insert(tev.Rune())
 						}
@@ -594,11 +600,12 @@ func main() {
 				w, h = tev.Size()
 				bufCurr.Resize(uint(w), uint(h))
 				bufPrev.Resize(uint(w), uint(h))
+				bufPrev.Flush(screen)
 			}
 
 			bufCurr.Clear()
 			StatusBar(bufCurr, "chat", 0, 0, uint(w))
-			client.Chat.Render(*bufCurr, Rect{
+			client.Chat.Render(bufCurr, Rect{
 				0,
 				1,
 				uint(w),
@@ -606,27 +613,29 @@ func main() {
 			})
 			var statusLabel string
 			if client.Stream != nil {
-				statusLabel = "Status Online"
+				statusLabel = "Status Online "
 			} else {
-				statusLabel = "Status Offline"
+				statusLabel = "Status Offline "
 			}
 
 			if h >= 2 {
 				x := uint(1)
 				if w >= 1 {
-					StatusBar(bufCurr, statusLabel, x, uint(h-2), uint(w-1))
+					StatusBar(bufCurr, statusLabel, x, uint(h-2), uint(w))
 				}
 				bufCurr.PutCell(0, uint(h-1), '-', tcell.ColorWhite, tcell.ColorBlack)
 			}
 
-			ApplyPatchers(screen, bufPrev.Diff(*bufCurr))
-
 			if h >= 1 && w >= 1 {
 				x := uint(1)
-				prompt.SyncTerminalCursor(screen, x, uint(h-1), uint(w-1))
+				prompt.Render(bufCurr, x, uint(h-1), uint(w))
 			}
 
-			screen.ShowCursor(int(prompt.cursor), int(h-1))
+			ApplyPatchers(screen, bufPrev.Diff(*bufCurr))
+			cursorX := int(2 + prompt.cursor - prompt.scroll)
+			cursorY := int(h - 1)
+			screen.ShowCursor(cursorX, cursorY)
+			// screen.ShowCursor(int(prompt.cursor), int(h-1))
 			screen.Show()
 
 			bufCurr, bufPrev = bufPrev, bufCurr
