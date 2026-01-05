@@ -6,6 +6,8 @@ import (
 	"math"
 	"net"
 	"strings"
+	"syscall"
+	"time"
 	"unicode/utf8"
 
 	"github.com/gdamore/tcell/v2"
@@ -28,17 +30,17 @@ type Cell struct {
 func DefaultCell() Cell {
 	return Cell{
 		chr: ' ',
-		bg:  tcell.ColorBlack,
-		fg:  tcell.ColorWhite,
+		bg:  tcell.ColorWhite,
+		fg:  tcell.ColorBlack,
 	}
 }
 
-func StatusBar(buf Buffer, label string, x, y, w uint) {
+func StatusBar(buf *Buffer, label string, x, y, w uint) {
 	n := uint(math.Min(float64(len(label)), float64(w)))
-	buf.PutCells(x, y, []rune(label)[:n], tcell.ColorBlack, tcell.ColorWhite)
+	buf.PutCells(x, y, []rune(label)[:n], tcell.ColorWhite, tcell.ColorBlack)
 
 	for x := uint(len(label)); x < w; x++ {
-		buf.PutCell(x, y, ' ', tcell.ColorBlack, tcell.ColorWhite)
+		buf.PutCell(x, y, ' ', tcell.ColorWhite, tcell.ColorBlack)
 	}
 }
 
@@ -129,8 +131,8 @@ func cellsEquals(a, b *Cell) bool {
 func (b *Buffer) Diff(other Buffer) []Patch {
 	patches := []Patch{}
 
-	if b.width == other.width && b.height == other.height {
-		panic("Everything is equal")
+	if b.width != other.width && b.height != other.height {
+		panic("Buffers have different sizes")
 	}
 	n := max(len(b.cells), len(other.cells))
 
@@ -277,7 +279,7 @@ func (p *Prompt) Insert(chr rune) {
 }
 
 func (p *Prompt) InsertStr(text string) {
-	for chr := range text {
+	for _, chr := range text {
 		p.Insert(rune(chr))
 	}
 }
@@ -355,18 +357,156 @@ func removeAt[T any](s []T, i int) []T {
 }
 
 func NewBuffer(width, height uint) *Buffer {
+	cells := make([]Cell, width*height)
+	for i := range cells {
+		cells[i] = DefaultCell()
+	}
+
 	return &Buffer{
-		cells:  []Cell{},
+		cells:  cells,
 		width:  width,
 		height: height,
 	}
 }
 
-func ConnectCommand(client User, argument string) {
+func ConnectCommand(client *User, argument string) {
 	if client.Stream == nil {
 		chuncks := filter(strings.Split(argument, " "), func(s string) bool {
-			return s != " "
+			return s != ""
 		})
+		if len(chuncks) < 2 {
+			ChatError(&client.Chat, "Incorrect usage. Try :connect <ip> <username>")
+		}
+
+		conn, err := net.Dial("tcp", fmt.Sprintf("%s:4444", chuncks[0]))
+		if err != nil {
+			ChatError(&client.Chat, "Could not Connect to %s:4444: %s", chuncks[0], err)
+			return
+		}
+		tcpConn := conn.(*net.TCPConn)
+		file, err := tcpConn.File()
+		if err != nil {
+			conn.Close()
+			return
+		}
+
+		fd := int(file.Fd())
+		if err := syscall.SetNonblock(fd, true); err != nil {
+			conn.Close()
+		}
+
+		client.Stream = conn
+	} else {
+		ChatError(&client.Chat, "You are already connected to a server. Disconnect with :disconnect first")
+	}
+}
+
+func DisconnectCommand(client *User, argument string) {
+	if client.Stream != nil {
+		client.Stream = nil
+		ChatInfo(&client.Chat, "Disconnected")
+	} else {
+		ChatInfo(&client.Chat, "You are already disconnected")
+	}
+}
+
+func QuitCommand(client *User, argument string) {
+	client.Quit = true
+}
+
+type Command struct {
+	Name        string
+	Description string
+	Signature   string
+	Run         func(*User, string)
+}
+
+func init() {
+	COMMANDS = []Command{
+		{
+			Name:        "connect",
+			Run:         ConnectCommand,
+			Description: "Connect to a server by <ip> with authorization <token>",
+			Signature:   ":connect <ip> <token>",
+		},
+		{
+			Name:        "disconnect",
+			Run:         DisconnectCommand,
+			Description: "Disconnect from the server you are currently connected to",
+			Signature:   ":disconnect",
+		},
+		{
+			Name:        "quit",
+			Run:         QuitCommand,
+			Description: "Close the chat",
+			Signature:   ":quit",
+		},
+		{
+			Name:        "help",
+			Run:         HelpCommand,
+			Description: "Print the help",
+			Signature:   ":help [command]",
+		},
+	}
+}
+
+var COMMANDS []Command
+
+func HelpCommand(client *User, argument string) {
+	name := strings.TrimSpace(argument)
+	if name == "" {
+		for _, command := range COMMANDS {
+			ChatInfo(&client.Chat, "%s - %s", command.Signature, command.Description)
+		}
+	} else {
+		if command := FindCommand(name); command != nil {
+			ChatInfo(&client.Chat, "%s", command.Signature)
+		} else {
+			ChatError(&client.Chat, "Uknown command `:%s`", name)
+		}
+	}
+}
+
+func FindCommand(name string) *Command {
+	for _, command := range COMMANDS {
+		if command.Name == name {
+			return &command
+		}
+	}
+
+	return nil
+}
+
+func ApplyPatchers(screen tcell.Screen, patches []Patch) {
+	fgCurr := tcell.ColorWhite
+	bgCurr := tcell.ColorBlack
+	xPrev := uint(0)
+	yPrev := uint(0)
+
+	style := tcell.StyleDefault.Foreground(fgCurr).Background(bgCurr)
+
+	for _, patch := range patches {
+		x := patch.x
+		y := patch.y
+		cell := patch.cell
+
+		if !(yPrev == y && xPrev+1 == x) {
+		}
+
+		xPrev = x
+		yPrev = y
+
+		if fgCurr != cell.fg {
+			fgCurr = cell.fg
+			style = style.Foreground(fgCurr)
+		}
+
+		if bgCurr != cell.bg {
+			bgCurr = cell.bg
+			style = style.Background(bgCurr)
+		}
+
+		screen.SetContent(int(x), int(y), rune(cell.chr), nil, style)
 	}
 }
 
@@ -384,22 +524,113 @@ func filter[T any](in []T, keep func(T) bool) []T {
 func main() {
 	screen, err := tcell.NewScreen()
 	if err != nil {
-		log.Fatal(err)
+		log.Fatalf("Impossible to create a new Screen: %s", err)
 	}
+
 	if err := screen.Init(); err != nil {
-		log.Fatal(err)
+		log.Fatalf("Impossible to init the screen: %s", err)
 	}
+
 	defer screen.Fini()
+	screen.EnablePaste()
 
-	screen.Clear()
-	screen.SetContent(1, 1, 'H', nil, tcell.StyleDefault)
-	screen.Show()
+	w, h := screen.Size()
+	bufCurr := NewBuffer(uint(w), uint(h))
+	bufPrev := NewBuffer(uint(w), uint(h))
+	client := &User{}
+	prompt := &Prompt{}
 
-	for {
-		ev := screen.PollEvent()
-		switch ev.(type) {
-		case *tcell.EventKey:
-			return
+	ticker := time.NewTicker(time.Millisecond * 16)
+	defer ticker.Stop()
+
+	for !client.Quit {
+		select {
+		case <-ticker.C:
+			var pasting bool
+			var pasteBuf []rune
+			ev := screen.PollEvent()
+			switch tev := ev.(type) {
+			case *tcell.EventKey:
+				switch tev.Key() {
+				case tcell.KeyCtrlC:
+					client.Quit = true
+				case tcell.KeyBackspace:
+					prompt.Backspace()
+				case tcell.KeyEnter:
+					name, arg, ok := ParseCommand(prompt.buffer)
+					if ok {
+						cmd := FindCommand(string(name))
+						if cmd != nil {
+							cmd.Run(client, string(arg))
+						} else {
+							client.Chat.Push([]rune(fmt.Sprintf("Uknown command `:%s`", name)), tcell.ColorRed)
+						}
+					} else if client.Stream != nil {
+						_, _ = client.Stream.Write([]byte(string(prompt.buffer)))
+						client.Chat.Push(prompt.buffer, tcell.ColorWhite)
+					} else {
+						client.Chat.Push([]rune("You are offline. Use :connect to connect to a server"), tcell.ColorBlue)
+					}
+					prompt.buffer = []rune{}
+					prompt.cursor = 0
+				default:
+					if tev.Key() == tcell.KeyRune {
+						if pasting {
+							pasteBuf = append(pasteBuf, tev.Rune())
+						} else {
+							prompt.Insert(tev.Rune())
+						}
+					}
+				}
+			case *tcell.EventPaste:
+				if tev.Start() {
+					pasting = true
+					pasteBuf = pasteBuf[:0]
+				} else if tev.End() {
+					prompt.InsertStr(string(pasteBuf))
+					pasting = false
+				}
+			case *tcell.EventResize:
+				w, h = tev.Size()
+				bufCurr.Resize(uint(w), uint(h))
+				bufPrev.Resize(uint(w), uint(h))
+			}
+
+			bufCurr.Clear()
+			StatusBar(bufCurr, "chat", 0, 0, uint(w))
+			client.Chat.Render(*bufCurr, Rect{
+				0,
+				1,
+				uint(w),
+				uint(h - 3),
+			})
+			var statusLabel string
+			if client.Stream != nil {
+				statusLabel = "Status Online"
+			} else {
+				statusLabel = "Status Offline"
+			}
+
+			if h >= 2 {
+				x := uint(1)
+				if w >= 1 {
+					StatusBar(bufCurr, statusLabel, x, uint(h-2), uint(w-1))
+				}
+				bufCurr.PutCell(0, uint(h-1), '-', tcell.ColorWhite, tcell.ColorBlack)
+			}
+
+			ApplyPatchers(screen, bufPrev.Diff(*bufCurr))
+
+			if h >= 1 && w >= 1 {
+				x := uint(1)
+				prompt.SyncTerminalCursor(screen, x, uint(h-1), uint(w-1))
+			}
+
+			screen.ShowCursor(int(prompt.cursor), int(h-1))
+			screen.Show()
+
+			bufCurr, bufPrev = bufPrev, bufCurr
+			time.Sleep(16 * time.Millisecond)
 		}
 	}
 }
