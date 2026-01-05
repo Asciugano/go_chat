@@ -2,6 +2,7 @@ package users
 
 import (
 	"net"
+	"time"
 )
 
 type Color string
@@ -15,10 +16,12 @@ const (
 )
 
 type User struct {
-	Conn     net.TCPAddr
-	UserName string
-	Chat     string
-	Color    Color
+	Conn        net.Conn
+	UserName    string
+	Chat        string
+	Color       Color
+	LastMessage time.Time
+	StrikeCount int
 }
 
 func (u *User) SendMessage([]byte) (bool, error) {

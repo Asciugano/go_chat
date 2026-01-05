@@ -3,6 +3,15 @@ package messages
 import "net"
 
 type Message struct {
-	text   []byte
-	author net.Addr
+	Text []byte
+	Conn net.Conn
+	Type MessageType
 }
+
+type MessageType int
+
+const (
+	ClientConnected MessageType = iota + 1
+	ClientDisconnected
+	NewMessage
+)
