@@ -1,7 +1,253 @@
 package main
 
-import "fmt"
+import (
+	"fmt"
+	"log"
+	"math"
+	"unicode/utf8"
+
+	"github.com/gdamore/tcell/v2"
+)
+
+type Rect struct {
+	x, y, w, h uint
+}
+
+type Buffer struct {
+	cells         []Cell
+	width, height uint
+}
+
+type Cell struct {
+	chr    rune
+	bg, fg tcell.Color
+}
+
+func DefaultCell() Cell {
+	return Cell{
+		chr: ' ',
+		bg:  tcell.ColorBlack,
+		fg:  tcell.ColorWhite,
+	}
+}
+
+func StatusBar(buf Buffer, label string, x, y, w uint) {
+	n := uint(math.Min(float64(len(label)), float64(w)))
+	buf.PutCells(x, y, []rune(label)[:n], tcell.ColorBlack, tcell.ColorWhite)
+
+	for x := uint(len(label)); x < w; x++ {
+		buf.PutCell(x, y, ' ', tcell.ColorBlack, tcell.ColorWhite)
+	}
+}
+
+func SanitizeTerminalOutpu(bytes []byte) (string, bool) {
+	filtered := make([]byte, 0, len(bytes))
+	for _, b := range bytes {
+		if b >= 32 {
+			filtered = append(filtered, b)
+		}
+	}
+
+	if utf8.Valid(filtered) {
+		return string(filtered), true
+	}
+
+	return "", false
+}
+
+type ChatItem struct {
+	Text  []rune
+	Color tcell.Color
+}
+
+type ChatLog struct {
+	Items []ChatItem
+}
+
+func ParseCommand(prompt []rune) ([]rune, []rune, bool) {
+	if len(prompt) == 0 || prompt[0] != ':' {
+		return nil, nil, false
+	}
+
+	prompt = prompt[1:]
+	for i, r := range prompt {
+		if r == ' ' {
+			return prompt[:i], prompt[i+1:], true
+		}
+	}
+
+	return prompt, []rune{}, true
+}
+
+func (b *Buffer) PutCells(x, y uint, chrs []rune, fg, bg tcell.Color) {
+	start := y*b.width + x
+	for offset, chr := range chrs {
+		idx := int(start) + offset
+		if idx >= len(b.cells) {
+			break
+		}
+
+		b.cells[idx] = Cell{
+			chr: chr,
+			bg:  bg,
+			fg:  fg,
+		}
+
+	}
+}
+
+func (b *Buffer) PutCell(x, y uint, chr rune, fg, bg tcell.Color) {
+	idx := y*b.width + x
+	if idx < uint(len(b.cells)) {
+		b.cells[idx] = Cell{
+			chr: chr,
+			fg:  fg,
+			bg:  bg,
+		}
+	}
+}
+
+func (b *Buffer) Resize(width, height uint) {
+	b.cells = make([]Cell, width*height)
+	for i := range b.cells {
+		b.cells[i] = DefaultCell()
+	}
+	b.width = width
+	b.height = height
+}
+
+func cellsEquals(a, b *Cell) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+
+	return a.chr == b.chr && a.fg == b.fg && a.bg == b.bg
+}
+
+func (b *Buffer) Diff(other Buffer) []Patch {
+	patches := []Patch{}
+
+	if b.width == other.width && b.height == other.height {
+		panic("Everything is equal")
+	}
+	n := max(len(b.cells), len(other.cells))
+
+	for i := range n {
+		a := b.cells[i]
+		bc := other.cells[i]
+
+		if !cellsEquals(&a, &bc) {
+			x := uint(i) % b.width
+			y := uint(i) / b.width
+			patches = append(patches, Patch{
+				cell: bc,
+				x:    x,
+				y:    y,
+			})
+		}
+	}
+
+	return patches
+}
+
+func (b *Buffer) Clear() {
+	for i := range b.cells {
+		b.cells[i] = DefaultCell()
+	}
+}
+
+func (b *Buffer) Flush(screen tcell.Screen) {
+	screen.Clear()
+
+	for y := range b.height {
+		for x := range b.width {
+			idx := y*b.width + x
+			if idx >= uint(len(b.cells)) {
+				continue
+			}
+
+			cell := b.cells[idx]
+			style := tcell.StyleDefault.Foreground(cell.fg).Background(cell.bg)
+			screen.SetContent(int(x), int(y), rune(cell.chr), nil, style)
+		}
+	}
+
+	screen.Show()
+}
+
+func (c *ChatLog) Push(message []rune, color tcell.Color) {
+	c.Items = append(c.Items, ChatItem{
+		Text:  message,
+		Color: color,
+	})
+}
+
+func (c *ChatLog) Render(buffer Buffer, boundary Rect) {
+	n := len(c.Items)
+	var m int
+	if int(boundary.h) < n {
+		m = n - int(boundary.h)
+	} else {
+		m = 0
+	}
+
+	for dy, item := range c.Items[m:] {
+		line := []rune(item.Text)
+		end := min(len(line), int(boundary.w))
+
+		buffer.PutCells(boundary.x, boundary.y+uint(dy), line[:end], item.Color, tcell.ColorBlack)
+	}
+}
+
+func ChatMsg(chat *ChatLog, format string, a ...any) {
+	chat.Push([]rune(fmt.Sprintf(format, a...)), tcell.ColorWhite)
+}
+
+func ChatError(chat *ChatLog, format string, a ...any) {
+	chat.Push([]rune(fmt.Sprintf(format, a...)), tcell.ColorRed)
+}
+
+func ChatInfo(chat *ChatLog, format string, a ...any) {
+	chat.Push([]rune(fmt.Sprintf(format, a...)), tcell.ColorBlue)
+}
+
+type Patch struct {
+	cell Cell
+	x, y uint
+}
+
+type Prompt struct {
+	buffer         []rune
+	cursor, scroll uint
+}
+
+func NewBuffer(width, height uint) *Buffer {
+	return &Buffer{
+		cells:  []Cell{},
+		width:  width,
+		height: height,
+	}
+}
 
 func main() {
-	fmt.Println("Hello World from Client")
+	screen, err := tcell.NewScreen()
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err := screen.Init(); err != nil {
+		log.Fatal(err)
+	}
+	defer screen.Fini()
+
+	screen.Clear()
+	screen.SetContent(1, 1, 'H', nil, tcell.StyleDefault)
+	screen.Show()
+
+	for {
+		ev := screen.PollEvent()
+		switch ev.(type) {
+		case *tcell.EventKey:
+			return
+		}
+	}
 }
