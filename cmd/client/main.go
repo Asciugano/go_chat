@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"net"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/gdamore/tcell/v2"
@@ -221,12 +223,162 @@ type Prompt struct {
 	cursor, scroll uint
 }
 
+func (p *Prompt) SyncScrollWithCursor(w uint) {
+	if p.cursor < p.scroll {
+		p.cursor = p.scroll
+	}
+	if p.scroll+w <= p.cursor {
+		p.scroll = p.cursor - w
+	}
+}
+
+func (p *Prompt) SyncTerminalCursor(screen tcell.Screen, x, y, w uint) {
+	if w <= 2 {
+		return
+	}
+	wAdjusted := w - 2
+	x += 1
+
+	p.SyncScrollWithCursor(wAdjusted)
+	offset := p.cursor - p.scroll
+
+	screen.ShowCursor(int(x+offset), int(y))
+}
+
+func (p *Prompt) Render(buffer Buffer, x, y, w uint) {
+	if w <= 2 {
+		return
+	}
+
+	wAdjusted := w - 2
+	x += 1
+	p.SyncScrollWithCursor(w)
+	begin := p.scroll
+	end := min(int(math.Min(float64(p.scroll+w), float64(len(p.buffer)))), len(p.buffer))
+
+	window := p.buffer[begin:end]
+	buffer.PutCells(x, y, window, tcell.ColorWhite, tcell.ColorBlack)
+
+	if p.scroll > 0 {
+		buffer.PutCell(x-1, y, '<', tcell.ColorWhite, tcell.ColorBlack)
+	}
+	if p.scroll+wAdjusted < uint(len(p.buffer)) {
+		buffer.PutCell(x+wAdjusted, y, '>', tcell.ColorWhite, tcell.ColorBlack)
+	}
+}
+
+func (p *Prompt) Insert(chr rune) {
+	if p.cursor > uint(len(p.buffer)) {
+		p.cursor = uint(len(p.buffer))
+	}
+
+	p.buffer = append(p.buffer[:p.cursor], append([]rune{chr}, p.buffer[p.cursor:]...)...)
+	p.cursor++
+}
+
+func (p *Prompt) InsertStr(text string) {
+	for chr := range text {
+		p.Insert(rune(chr))
+	}
+}
+
+func (p *Prompt) LeftChar() {
+	if p.cursor > 0 {
+		p.cursor--
+	}
+}
+
+func (p *Prompt) RightChar() {
+	if p.cursor < uint(len(p.buffer)) {
+		p.cursor++
+	}
+}
+
+func (p *Prompt) AtCursor() rune {
+	return p.buffer[p.cursor]
+}
+
+func (p *Prompt) LeftWord() {
+	for p.cursor > 0 && p.AtCursor() == ' ' {
+		p.cursor--
+	}
+	for p.cursor > 0 && p.AtCursor() != ' ' {
+		p.cursor--
+	}
+}
+
+func (p *Prompt) RightWord() {
+	for p.cursor < uint(len(p.buffer)) && p.AtCursor() == ' ' {
+		p.cursor++
+	}
+	for p.cursor < uint(len(p.buffer)) && p.AtCursor() != ' ' {
+		p.cursor++
+	}
+}
+
+func (p *Prompt) Backspace() {
+	if p.cursor > 0 {
+		p.cursor--
+		removeAt(p.buffer, int(p.cursor))
+	}
+}
+
+func (p *Prompt) BeforeCursor() []rune {
+	return p.buffer[:p.cursor]
+}
+
+func (p *Prompt) AfterCursor() []rune {
+	return p.buffer[p.cursor:]
+}
+
+func (p *Prompt) Clear() {
+	p.buffer = make([]rune, 0)
+	p.cursor = 0
+}
+
+func (p *Prompt) DeleteUntilEnd() {
+	for p.cursor < uint(len(p.buffer)) {
+		removeAt(p.buffer, len(p.buffer)-1)
+	}
+}
+
+type User struct {
+	Stream   net.Conn
+	UserName string
+	Color    tcell.Color
+	Chat     ChatLog
+	Quit     bool
+}
+
+func removeAt[T any](s []T, i int) []T {
+	return append(s[:i], s[i+1:]...)
+}
+
 func NewBuffer(width, height uint) *Buffer {
 	return &Buffer{
 		cells:  []Cell{},
 		width:  width,
 		height: height,
 	}
+}
+
+func ConnectCommand(client User, argument string) {
+	if client.Stream == nil {
+		chuncks := filter(strings.Split(argument, " "), func(s string) bool {
+			return s != " "
+		})
+	}
+}
+
+func filter[T any](in []T, keep func(T) bool) []T {
+	out := make([]T, 0, len(in))
+	for _, v := range in {
+		if keep(v) {
+			out = append(out, v)
+		}
+	}
+
+	return out
 }
 
 func main() {

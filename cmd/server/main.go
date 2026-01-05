@@ -6,9 +6,6 @@ import (
 	"net"
 	"time"
 	"unicode/utf8"
-
-	"github.com/Asciugano/go_chat/internal/messages"
-	"github.com/Asciugano/go_chat/internal/users"
 )
 
 const (
@@ -19,6 +16,34 @@ const (
 	StrikeLimit = 10
 )
 
+type Chat struct {
+	Name   string
+	Users  []User
+	Banned map[string]time.Time
+}
+
+type User struct {
+	Conn        net.Conn
+	Chat        string
+	LastMessage time.Time
+	StrikeCount int
+}
+
+type Message struct {
+	Text   []byte
+	Author User
+	To     Chat
+	Type   MessageType
+}
+
+type MessageType int
+
+const (
+	ClientConnected MessageType = iota + 1
+	ClientDisconnected
+	NewMessage
+)
+
 func sensitive(message string) string {
 	if SafeMode {
 		return "[REDACTED]"
@@ -27,14 +52,14 @@ func sensitive(message string) string {
 	}
 }
 
-func server(msgs chan messages.Message) {
-	clients := map[string]*users.User{}
+func server(msgs chan Message) {
+	clients := map[string]*User{}
 	bannedUsers := map[string]time.Time{}
 	for {
 		msg := <-msgs
 		switch msg.Type {
-		case messages.ClientConnected:
-			addr := msg.Conn.RemoteAddr().(*net.TCPAddr)
+		case ClientConnected:
+			addr := msg.Author.Conn.RemoteAddr().(*net.TCPAddr)
 			bannedAt, banned := bannedUsers[addr.IP.String()]
 			now := time.Now()
 			if banned {
@@ -46,20 +71,20 @@ func server(msgs chan messages.Message) {
 
 			if !banned {
 				log.Printf("Client %s connected", sensitive(addr.String()))
-				clients[msg.Conn.RemoteAddr().String()] = &users.User{
-					Conn:        msg.Conn,
+				clients[msg.Author.Conn.RemoteAddr().String()] = &User{
+					Conn:        msg.Author.Conn,
 					LastMessage: time.Now(),
 				}
 			} else {
-				msg.Conn.Write(fmt.Appendf(nil, "You are banned: %f secs left\n", BanLimit-now.Sub(bannedAt).Seconds()))
-				msg.Conn.Close()
+				msg.Author.Conn.Write(fmt.Appendf(nil, "You are banned: %f secs left\n", BanLimit-now.Sub(bannedAt).Seconds()))
+				msg.Author.Conn.Close()
 			}
-		case messages.ClientDisconnected:
-			addr := msg.Conn.RemoteAddr().(*net.TCPAddr)
+		case ClientDisconnected:
+			addr := msg.Author.Conn.RemoteAddr().(*net.TCPAddr)
 			log.Printf("Client %s disconnected", sensitive(addr.String()))
 			delete(clients, addr.String())
-		case messages.NewMessage:
-			authorAddr := msg.Conn.RemoteAddr().(*net.TCPAddr)
+		case NewMessage:
+			authorAddr := msg.Author.Conn.RemoteAddr().(*net.TCPAddr)
 			author := clients[authorAddr.String()]
 			now := time.Now()
 			if author != nil {
@@ -90,28 +115,32 @@ func server(msgs chan messages.Message) {
 					}
 				}
 			} else {
-				msg.Conn.Close()
+				msg.Author.Conn.Close()
 			}
 		}
 	}
 }
 
-func client(conn net.Conn, msgs chan messages.Message) {
+func client(conn net.Conn, msgs chan Message) {
 	buffer := make([]byte, 64)
 	for {
 		n, err := conn.Read(buffer)
 		if err != nil {
 			conn.Close()
-			msgs <- messages.Message{
-				Type: messages.ClientDisconnected,
-				Conn: conn,
+			msgs <- Message{
+				Type: ClientDisconnected,
+				Author: User{
+					Conn: conn,
+				},
 			}
 			return
 		}
-		msgs <- messages.Message{
-			Type: messages.NewMessage,
+		msgs <- Message{
+			Type: NewMessage,
 			Text: buffer[:n],
-			Conn: conn,
+			Author: User{
+				Conn: conn,
+			},
 		}
 	}
 }
@@ -123,7 +152,7 @@ func main() {
 	}
 	log.Printf("Listening to TCP connections on port %s ...\n", Port)
 
-	msgs := make(chan messages.Message)
+	msgs := make(chan Message)
 	go server(msgs)
 
 	for {
@@ -132,9 +161,11 @@ func main() {
 			log.Printf("Could not accept a connection: %s\n", sensitive(err.Error()))
 			continue
 		}
-		msgs <- messages.Message{
-			Type: messages.ClientConnected,
-			Conn: conn,
+		msgs <- Message{
+			Type: ClientConnected,
+			Author: User{
+				Conn: conn,
+			},
 		}
 		go client(conn, msgs)
 	}
