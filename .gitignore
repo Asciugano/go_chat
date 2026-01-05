@@ -1,0 +1,69 @@
+# ======================
+# Go
+# ======================
+# Binary
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Build artifacts
+*.test
+*.out
+bin/
+dist/
+
+# Go workspace (Go 1.18+)
+go.work
+go.work.sum
+
+# Vendor (se non vuoi versionarlo)
+vendor/
+
+# ======================
+# Test & coverage
+# ======================
+coverage.out
+coverage.html
+*.coverprofile
+
+# ======================
+# Logs
+# ======================
+*.log
+
+# ======================
+# OS
+# ======================
+.DS_Store
+.AppleDouble
+.LSOverride
+
+Thumbs.db
+ehthumbs.db
+
+# ======================
+# Editor / IDE
+# ======================
+# VS Code
+.vscode/
+
+# JetBrains
+.idea/
+*.iml
+
+# Vim / Neovim
+*.swp
+*.swo
+*.swn
+*.bak
+*.tmp
+Session.vim
+.netrwhist
+
+# ======================
+# Misc
+# ======================
+.env
+.env.*
