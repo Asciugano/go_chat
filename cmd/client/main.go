@@ -561,6 +561,10 @@ func main() {
 					prompt.Backspace()
 				case tcell.KeyCtrlK:
 					prompt.DeleteUntilEnd()
+				case tcell.KeyRight:
+					prompt.RightChar()
+				case tcell.KeyLeft:
+					prompt.LeftChar()
 				case tcell.KeyEnter:
 					name, arg, ok := ParseCommand(prompt.buffer)
 					if ok {
