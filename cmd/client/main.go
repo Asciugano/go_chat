@@ -6,7 +6,6 @@ import (
 	"math"
 	"net"
 	"strings"
-	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -234,17 +233,18 @@ func (p *Prompt) SyncScrollWithCursor(w uint) {
 	}
 }
 
-func (p *Prompt) SyncTerminalCursor(screen tcell.Screen, x, y, w uint) {
+func (p *Prompt) SyncTerminalCursor(screen tcell.Screen, x, y, w uint) (int, int) {
 	if w <= 2 {
-		return
+		return -1, -1
 	}
-	wAdjusted := w - 2
-	x += 1
+	w -= 2
+	x++
 
-	p.SyncScrollWithCursor(wAdjusted)
+	p.SyncScrollWithCursor(w)
 	offset := p.cursor - p.scroll
 
-	screen.ShowCursor(int(x+offset), int(y))
+	// screen.ShowCursor(int(x+offset), int(y))
+	return int(x + offset), int(y)
 }
 
 func (p *Prompt) Render(buffer *Buffer, x, y, w uint) {
@@ -321,7 +321,7 @@ func (p *Prompt) RightWord() {
 func (p *Prompt) Backspace() {
 	if p.cursor > 0 {
 		p.cursor--
-		removeAt(p.buffer, int(p.cursor))
+		p.buffer = removeAt(p.buffer, int(p.cursor))
 	}
 }
 
@@ -350,6 +350,7 @@ type User struct {
 	Color    tcell.Color
 	Chat     ChatLog
 	Quit     bool
+	Authoed  bool
 }
 
 func removeAt[T any](s []T, i int) []T {
@@ -382,17 +383,6 @@ func ConnectCommand(client *User, argument string) {
 		if err != nil {
 			ChatError(&client.Chat, "Could not Connect to %s:4444: %s", chuncks[0], err)
 			return
-		}
-		tcpConn := conn.(*net.TCPConn)
-		file, err := tcpConn.File()
-		if err != nil {
-			conn.Close()
-			return
-		}
-
-		fd := int(file.Fd())
-		if err := syscall.SetNonblock(fd, true); err != nil {
-			conn.Close()
 		}
 
 		client.Stream = conn
@@ -543,6 +533,8 @@ func main() {
 	ticker := time.NewTicker(time.Millisecond * 16)
 	defer ticker.Stop()
 
+	netCh := make(chan []byte)
+
 	HelpCommand(client, "")
 	bufPrev.Flush(screen)
 
@@ -551,7 +543,10 @@ func main() {
 		case <-ticker.C:
 			var pasting bool
 			var pasteBuf []rune
-			ev := screen.PollEvent()
+			var ev tcell.Event
+			if screen.HasPendingEvent() {
+				ev = screen.PollEvent()
+			}
 			switch tev := ev.(type) {
 			case *tcell.EventKey:
 				switch tev.Key() {
@@ -565,6 +560,20 @@ func main() {
 					prompt.RightChar()
 				case tcell.KeyLeft:
 					prompt.LeftChar()
+				case tcell.KeyTab:
+					prefix, _, ok := ParseCommand(prompt.BeforeCursor())
+					rest := prompt.AfterCursor()
+					if ok {
+						for _, command := range COMMANDS {
+							if strings.HasPrefix(command.Name, string(prefix)) {
+								prompt.Clear()
+								prompt.Insert(':')
+								prompt.InsertStr(command.Name)
+								prompt.InsertStr(string(rest))
+								prompt.cursor = uint(len(command.Name) + 1)
+							}
+						}
+					}
 				case tcell.KeyEnter:
 					name, arg, ok := ParseCommand(prompt.buffer)
 					if ok {
@@ -575,8 +584,12 @@ func main() {
 							client.Chat.Push([]rune(fmt.Sprintf("Uknown command `:%s`", string(name))), tcell.ColorRed)
 						}
 					} else if client.Stream != nil {
-						_, _ = client.Stream.Write([]byte(string(prompt.buffer)))
+						_, err = client.Stream.Write([]byte(string(prompt.buffer)))
+						if err != nil {
+							ChatError(&client.Chat, "Error sending the message: %s", err)
+						}
 						client.Chat.Push(prompt.buffer, tcell.ColorWhite)
+						ChatMsg(&client.Chat, "%s", string(prompt.buffer))
 					} else {
 						client.Chat.Push([]rune("You are offline. Use :connect to connect to a server"), tcell.ColorBlue)
 					}
@@ -606,8 +619,37 @@ func main() {
 				bufPrev.Resize(uint(w), uint(h))
 				bufPrev.Flush(screen)
 			}
+			if client.Stream != nil {
+
+				select {
+				case msg := <-netCh:
+					if msg == nil {
+						client.Stream = nil
+						ChatError(&client.Chat, "Conenction Error: %s", err)
+					} else {
+						ChatMsg(&client.Chat, "%s", msg)
+					}
+				default:
+				}
+
+				go func(conn net.Conn, out chan<- []byte) {
+					buf := make([]byte, 64)
+					for {
+						n, err := conn.Read(buf)
+						if err != nil {
+							out <- nil
+							return
+						}
+						if n <= 0 {
+							ChatInfo(&client.Chat, "Server Closed the Connection")
+						}
+						out <- buf[:n]
+					}
+				}(client.Stream, netCh)
+			}
 
 			bufCurr.Clear()
+
 			StatusBar(bufCurr, "chat", 0, 0, uint(w))
 			client.Chat.Render(bufCurr, Rect{
 				0,
@@ -615,34 +657,40 @@ func main() {
 				uint(w),
 				uint(h - 3),
 			})
+
 			var statusLabel string
 			if client.Stream != nil {
-				statusLabel = "Status Online "
+				statusLabel = "Status Online"
 			} else {
-				statusLabel = "Status Offline "
+				statusLabel = "Status Offline"
 			}
 
 			if h >= 2 {
+				if w >= 1 {
+					StatusBar(bufCurr, statusLabel, 0, uint(h-2), uint(w))
+				}
+			}
+			if h >= 1 {
 				x := uint(1)
 				if w >= 1 {
-					StatusBar(bufCurr, statusLabel, x, uint(h-2), uint(w))
+					prompt.Render(bufCurr, x, uint(h-1), uint(w-1))
 				}
 				bufCurr.PutCell(0, uint(h-1), '-', tcell.ColorWhite, tcell.ColorBlack)
 			}
 
-			if h >= 1 && w >= 1 {
-				x := uint(1)
-				prompt.Render(bufCurr, x, uint(h-1), uint(w))
-			}
-
 			ApplyPatchers(screen, bufPrev.Diff(*bufCurr))
-			cursorX := int(2 + prompt.cursor - prompt.scroll)
-			cursorY := int(h - 1)
-			screen.ShowCursor(cursorX, cursorY)
-			// screen.ShowCursor(int(prompt.cursor), int(h-1))
-			screen.Show()
-
+			if h >= 1 {
+				x := uint(1)
+				if w >= 1 {
+					cx, cy := prompt.SyncTerminalCursor(screen, x, uint(h-1), uint(w-1))
+					if cx >= 0 && cy >= 0 {
+						screen.ShowCursor(cx, cy)
+					}
+				}
+			}
+			// stdou.flush()
 			bufCurr, bufPrev = bufPrev, bufCurr
+			screen.Show()
 			time.Sleep(16 * time.Millisecond)
 		}
 	}
