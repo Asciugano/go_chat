@@ -386,6 +386,7 @@ func ConnectCommand(client *User, argument string) {
 		}
 
 		client.Stream = conn
+		client.UserName = chuncks[1]
 	} else {
 		ChatError(&client.Chat, "You are already connected to a server. Disconnect with :disconnect first")
 	}
@@ -584,7 +585,8 @@ func main() {
 							client.Chat.Push([]rune(fmt.Sprintf("Uknown command `:%s`", string(name))), tcell.ColorRed)
 						}
 					} else if client.Stream != nil {
-						_, err = client.Stream.Write([]byte(string(prompt.buffer)))
+						msg := fmt.Appendf(nil, "%s: %s", client.UserName, string(prompt.buffer))
+						_, err = client.Stream.Write(msg)
 						if err != nil {
 							ChatError(&client.Chat, "Error sending the message: %s", err)
 						}
