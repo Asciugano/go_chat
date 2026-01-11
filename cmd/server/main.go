@@ -9,11 +9,13 @@ import (
 )
 
 const (
-	Port        = "4444"
-	SafeMode    = true
-	MessageRate = 1.0
-	BanLimit    = 10 * 60.0
-	StrikeLimit = 10
+	Port         = "4444"
+	SafeMode     = true
+	MessageRate  = 1.0
+	BanLimit     = 10 * 60.0
+	StrikeLimit  = 10
+	SlowrisLimit = time.Microsecond * 200
+	DefaultChat  = "default"
 )
 
 type Sinner struct {
@@ -43,7 +45,7 @@ func (s *Sinner) Strike() bool {
 }
 
 type Server struct {
-	Chats map[string]Chat
+	Chats map[string]*Chat
 }
 
 func (s *Server) ClientConnected(author net.Conn, chatName, userName string) {
@@ -162,6 +164,40 @@ func (s *Server) StrikeIP(chatName string, ip *net.TCPAddr) {
 	}
 }
 
+func (s *Server) Update(chatName, userName string) {
+	s.ClientRead(chatName, userName)
+	for _, client := range s.Chats[chatName].Users {
+		if client.UserName == "" {
+			now := time.Now()
+			diff := now.Sub(client.ConnectedAt)
+			if diff > SlowrisLimit {
+				s.Chats[chatName].Sinners[client.Addr] = NewSinner()
+				err := client.Conn.Close()
+				if err != nil {
+					log.Printf("[ERROR]: could not close the connection of %s: %s", sensitive(client.Addr.String()), sensitive(err.Error()))
+				}
+			}
+		}
+	}
+}
+
+func (s *Server) CreateChat(chatName string, client *User) {
+	if chat := s.Chats[chatName]; chat != nil {
+		log.Printf("[INFO]: Impossible create a chat %s: Because there is already a chat witih this name", chatName)
+	} else {
+		s.Chats[chatName] = NewChat(chatName)
+		if client != nil {
+			s.ClientConnected(client.Conn, chatName, client.UserName)
+		}
+	}
+}
+
+func NewChat(chatName string) *Chat {
+	return &Chat{
+		Name: chatName,
+	}
+}
+
 type Chat struct {
 	Name    string
 	Users   map[string]*User
@@ -201,121 +237,24 @@ func sensitive(message string) string {
 	}
 }
 
-func server(msgs chan Message) {
-	clients := map[string]*User{}
-	bannedUsers := map[string]time.Time{}
-	for {
-		msg := <-msgs
-		switch msg.Type {
-		case ClientConnected:
-			addr := msg.Author.Conn.RemoteAddr().(*net.TCPAddr)
-			bannedAt, banned := bannedUsers[addr.IP.String()]
-			now := time.Now()
-			if banned {
-				if now.Sub(bannedAt).Seconds() >= BanLimit {
-					delete(bannedUsers, addr.IP.String())
-					banned = false
-				}
-			}
-
-			if !banned {
-				log.Printf("Client %s connected", sensitive(addr.String()))
-				clients[msg.Author.Conn.RemoteAddr().String()] = &User{
-					Conn:        msg.Author.Conn,
-					LastMessage: time.Now(),
-				}
-			} else {
-				msg.Author.Conn.Write(fmt.Appendf(nil, "You are banned: %f secs left\n", BanLimit-now.Sub(bannedAt).Seconds()))
-				msg.Author.Conn.Close()
-			}
-		case ClientDisconnected:
-			addr := msg.Author.Conn.RemoteAddr().(*net.TCPAddr)
-			log.Printf("Client %s disconnected", sensitive(addr.String()))
-			delete(clients, addr.String())
-		case NewMessage:
-			authorAddr := msg.Author.Conn.RemoteAddr().(*net.TCPAddr)
-			author := clients[authorAddr.String()]
-			now := time.Now()
-			if author != nil {
-				if now.Sub(author.LastMessage).Seconds() >= MessageRate {
-					if utf8.ValidString(string(msg.Text)) {
-						author.LastMessage = now
-						author.StrikeCount = 0
-						log.Printf("Client %s sent message %s", sensitive(authorAddr.String()), msg.Text)
-						for _, client := range clients {
-							if client.Conn.RemoteAddr().String() != authorAddr.String() {
-								client.Conn.Write(msg.Text)
-							}
-						}
-					} else {
-						author.StrikeCount += 1
-						if author.StrikeCount >= StrikeLimit {
-							bannedUsers[authorAddr.IP.String()] = now
-							author.Conn.Write([]byte("You are banned\n"))
-							author.Conn.Close()
-						}
-					}
-				} else {
-					author.StrikeCount += 1
-					if author.StrikeCount >= StrikeLimit {
-						bannedUsers[authorAddr.IP.String()] = now
-						author.Conn.Write([]byte("You are banned\n"))
-						author.Conn.Close()
-					}
-				}
-			} else {
-				msg.Author.Conn.Close()
-			}
-		}
-	}
-}
-
-func client(conn net.Conn, msgs chan Message) {
-	buffer := make([]byte, 64)
-	for {
-		n, err := conn.Read(buffer)
-		if err != nil {
-			conn.Close()
-			msgs <- Message{
-				Type: ClientDisconnected,
-				Author: User{
-					Conn: conn,
-				},
-			}
-			return
-		}
-		msgs <- Message{
-			Type: NewMessage,
-			Text: buffer[:n],
-			Author: User{
-				Conn: conn,
-			},
-		}
-	}
-}
-
 func main() {
+	log.Printf("[INFO]: Created default Chat: %s", DefaultChat)
 	ln, err := net.Listen("tcp", ":"+Port)
 	if err != nil {
-		log.Fatalf("Could not listen to epic port %s: %s\n", Port, sensitive(err.Error()))
+		log.Fatalf("[ERROR]: could not Listen on :%s: %s", Port, err)
 	}
-	log.Printf("Listening to TCP connections on port %s ...\n", Port)
 
-	msgs := make(chan Message)
-	go server(msgs)
+	defer ln.Close()
 
+	server := Server{}
+	server.CreateChat(DefaultChat, nil)
+
+	log.Printf("[INFO]: Servr is listening on port: %s", Port)
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
-			log.Printf("Could not accept a connection: %s\n", sensitive(err.Error()))
+			log.Printf("[ERROR]: could not accept the connection")
 			continue
 		}
-		msgs <- Message{
-			Type: ClientConnected,
-			Author: User{
-				Conn: conn,
-			},
-		}
-		go client(conn, msgs)
 	}
 }
