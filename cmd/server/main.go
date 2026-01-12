@@ -34,7 +34,7 @@ func (s *Sinner) Forgive() {
 }
 
 func (s *Sinner) Strike() bool {
-	if s.Banned != nil {
+	if s.Banned.IsZero() {
 		s.Strike()
 		if s.Striked >= BanLimit {
 			s.Banned = time.Now()
@@ -53,7 +53,7 @@ func (s *Server) ClientConnected(author net.Conn, chatName, userName string) {
 	now := time.Now()
 
 	if sinner := s.Chats[chatName].Sinners[authorAddr]; sinner != nil {
-		if bannedAt := sinner.Banned; bannedAt != nil {
+		if bannedAt := sinner.Banned; bannedAt.IsZero() {
 			diff := now.Sub(bannedAt)
 			if diff < BanLimit {
 				secs := (BanLimit - float64(bannedAt.Second()))
@@ -112,7 +112,7 @@ func (s *Server) ClientRead(chatName, userName string) {
 		}
 
 		if author.UserName != "" {
-			log.Printf("[INFO]: client %s sent %s", sensitive(author.Addr.String()), string(buf[:n]))
+			log.Printf("[INFO]: client %s sent %s to %s", sensitive(author.Addr.String()), string(buf[:n]), chatName)
 			for userName, client := range s.Chats[chatName].Users {
 				if userName != author.UserName {
 					_, err := client.Conn.Write(fmt.Appendf(nil, "%s: %s", author.UserName, msg))
@@ -129,7 +129,7 @@ func (s *Server) ClientRead(chatName, userName string) {
 			}
 			err = author.Conn.Close()
 			if err != nil {
-				log.Printf("[ERROR]: could not close the connection of %s: %s", sensitive(client.Addr.String()), sensitive(err.Error()))
+				log.Printf("[ERROR]: could not close the connection of %s: %s", sensitive(author.Addr.String()), sensitive(err.Error()))
 			}
 			delete(s.Chats[chatName].Users, userName)
 			s.StrikeIP(chatName, author.Addr)
@@ -194,7 +194,9 @@ func (s *Server) CreateChat(chatName string, client *User) {
 
 func NewChat(chatName string) *Chat {
 	return &Chat{
-		Name: chatName,
+		Name:    chatName,
+		Users:   make(map[string]*User),
+		Sinners: make(map[*net.TCPAddr]*Sinner),
 	}
 }
 
@@ -239,22 +241,30 @@ func sensitive(message string) string {
 
 func main() {
 	log.Printf("[INFO]: Created default Chat: %s", DefaultChat)
-	ln, err := net.Listen("tcp", ":"+Port)
+	address := fmt.Sprintf("0.0.0.0:%s", Port)
+	ln, err := net.Listen("tcp", address)
 	if err != nil {
-		log.Fatalf("[ERROR]: could not Listen on :%s: %s", Port, err)
+		log.Fatalf("[ERROR]: could not Listen on %s: %s", address, err)
 	}
 
 	defer ln.Close()
 
-	server := Server{}
-	server.CreateChat(DefaultChat, nil)
+	log.Printf("[INFO]: Servr is listening on : %s", address)
 
-	log.Printf("[INFO]: Servr is listening on port: %s", Port)
+	server := Server{
+		Chats: make(map[string]*Chat),
+	}
+	server.CreateChat(DefaultChat, nil)
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
 			log.Printf("[ERROR]: could not accept the connection")
 			continue
 		}
+
+		go func(c net.Conn) {
+			server.ClientConnected(conn, DefaultChat, "test")
+			time.Sleep(10 * time.Millisecond)
+		}(conn)
 	}
 }
